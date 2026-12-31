@@ -11,14 +11,19 @@ urlpatterns = [
     path("todos/<int:todo_id>/delete/", views.delete_todo_view, name="delete_todo"),
     path("todos/<int:todo_id>/image/", views.todo_image, name="todo_image"),
 
-    # Sincronización e Integración de Calendario (RFC 5545)
-    path("calendar/<str:feed_token>.ics", views.calendar_feed_view, name="calendar_feed"),
-    path("calendar/token/regenerate/", views.regenerate_calendar_feed_view, name="regenerate_calendar_token"),
-
-    # Autenticación
+    # Autenticación y cuenta (registro solo por invitación desde el admin)
     path("login/", views.login_view, name="login"),
-    path("register/", views.register_view, name="register"),
     path("logout/", views.logout_view, name="logout"),
+    path("cuenta/", views.account_view, name="account"),
+    path("cuenta/password/", views.account_password_view, name="account_password"),
+    path("cuenta/email/", views.account_email_view, name="account_email"),
+    path("cuenta/exportar/", views.account_export_view, name="account_export"),
+    path("cuenta/eliminar/", views.account_delete_view, name="account_delete"),
+
+    # Legal y salud
+    path("privacidad/", views.privacy_view, name="privacy"),
+    path("terminos/", views.terms_view, name="terms"),
+    path("healthz/", views.healthz_view, name="healthz"),
 
     # REST API endpoints (compatibilidad sin prefijo de versión)
     path("api/todos/", views.api_todos, name="api_todos"),

@@ -3,13 +3,15 @@ Capa de servicios (mutaciones de dominio y transacciones) para TaskPilot.
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
+from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from .models import (
-    CalendarFeedToken,
     Category,
     TodoTask,
     clean_category_name,
@@ -17,12 +19,9 @@ from .models import (
 )
 from .selectors import (
     _user_todos,
-    get_calendar_token,
     get_categories,
     get_stats,
     get_todo,
-    get_user_by_calendar_token,
-    list_calendar_tasks_queryset,
     list_todos,
     list_todos_queryset,
     paginate_queryset,
@@ -39,16 +38,14 @@ __all__ = [
     "get_todo",
     "get_categories",
     "get_stats",
-    "get_calendar_token",
-    "get_user_by_calendar_token",
-    "list_calendar_tasks_queryset",
     "resolve_category",
     "create_todo",
     "update_todo",
     "toggle_todo",
     "delete_todo",
-    "regenerate_calendar_token",
-    "generate_ical_feed",
+    "update_user_email",
+    "export_user_data",
+    "delete_user_account",
 ]
 
 
@@ -301,89 +298,119 @@ def delete_todo(todo_id, user=None):
     return True
 
 
-def _escape_ical_text(value):
-    """Escapa caracteres reservados en campos de texto RFC 5545."""
-    if not value:
-        return ""
-    text = str(value)
-    text = text.replace("\\", "\\\\")
-    text = text.replace(";", "\\;")
-    text = text.replace(",", "\\,")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return text.replace("\n", "\\n")
+def _delete_image_if_unused(storage, name):
+    """Elimina una imagen solo si ninguna otra tarea sigue apuntando a ella."""
+    if not name or TodoTask.objects.filter(image=name).exists():
+        return
+    _delete_file_safely(storage, name)
 
 
-def regenerate_calendar_token(user):
-    """Regenera de forma segura el token de suscripción de calendario de un usuario."""
+def _delete_user_sessions(user_id):
+    """Borra las sesiones del usuario eliminado, incluida su copia en caché."""
+    from django.conf import settings
+
+    try:
+        from django.contrib.sessions.models import Session
+    except Exception:  # pragma: no cover - sesiones desinstaladas
+        return
+
+    session_cache = None
+    if settings.SESSION_ENGINE.endswith("cached_db"):
+        from django.contrib.sessions.backends.cached_db import KEY_PREFIX
+        from django.core.cache import caches
+
+        session_cache = caches[settings.SESSION_CACHE_ALIAS]
+        cache_prefix = KEY_PREFIX
+
+    for session in Session.objects.all().iterator():
+        try:
+            data = session.get_decoded()
+        except Exception:
+            continue
+        if data.get("_auth_user_id") == str(user_id):
+            if session_cache is not None:
+                session_cache.delete(f"{cache_prefix}{session.session_key}")
+            session.delete()
+
+
+def update_user_email(user, email):
+    """Actualiza el correo del usuario validando formato y unicidad."""
     if not user or not user.is_authenticated:
-        raise ValueError("Se requiere un usuario autenticado para regenerar el token.")
+        raise ValueError("Se requiere un usuario autenticado.")
 
-    token_obj, _ = CalendarFeedToken.objects.get_or_create(user=user)
-    new_token = token_obj.regenerate()
-    logger.info("Token de calendario regenerado para el usuario %s", user.username)
-    return new_token
+    cleaned = (email or "").strip().lower()
+    if cleaned:
+        try:
+            validate_email(cleaned)
+        except ValidationError as exc:
+            raise ValueError("Introduce un correo electrónico válido.") from exc
+        if (
+            User.objects.filter(email__iexact=cleaned)
+            .exclude(pk=user.pk)
+            .exists()
+        ):
+            raise ValueError("Ese correo electrónico ya está en uso.")
+
+    user.email = cleaned
+    user.save(update_fields=["email"])
+    logger.info("Correo actualizado para el usuario %s", user.username)
+    return cleaned
 
 
-def generate_ical_feed(user, tasks=None, prod_id="-//TaskPilot//ES"):
-    """
-    Genera un feed iCalendar conforme a RFC 5545 con las tareas del usuario.
+def export_user_data(user):
+    """Devuelve un diccionario exportable con todos los datos del usuario."""
+    if not user or not user.is_authenticated:
+        raise ValueError("Se requiere un usuario autenticado para exportar sus datos.")
 
-    Cada tarea con fecha límite se exporta como un componente VEVENT de día completo,
-    lo que garantiza compatibilidad universal con Google Calendar, Apple Calendar y Outlook.
-    """
-    if tasks is None:
-        tasks = list_calendar_tasks_queryset(user)
-
-    now_utc = timezone.now().strftime("%Y%m%dT%H%M%SZ")
-    lines = [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        f"PRODID:{prod_id}",
-        "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        f"X-WR-CALNAME:TaskPilot - {_escape_ical_text(user.username)}",
-        "X-WR-TIMEZONE:UTC",
-    ]
-
-    priority_map = {
-        "alta": 1,
-        "media": 5,
-        "baja": 9,
+    tasks = _user_todos(user).order_by("created_at", "id")
+    return {
+        "app": "TaskPilot",
+        "exported_at": timezone.now().isoformat(),
+        "username": user.username,
+        "email": user.email or "",
+        "date_joined": user.date_joined.isoformat() if user.date_joined else None,
+        "tasks": [
+            {
+                "id": task.id,
+                "title": task.title,
+                "description": task.description or "",
+                "priority": task.priority,
+                "category": task.category or "General",
+                "completed": task.completed,
+                "due_date": task.due_date.isoformat() if task.due_date else None,
+                "image": task.image.name if task.image else None,
+                "created_at": task.created_at.isoformat() if task.created_at else None,
+                "updated_at": task.updated_at.isoformat() if task.updated_at else None,
+            }
+            for task in tasks
+        ],
     }
 
-    for task in tasks:
-        if not task.due_date:
-            continue
 
-        dtstart = task.due_date.strftime("%Y%m%d")
-        dtend = (task.due_date + timedelta(days=1)).strftime("%Y%m%d")
-        summary_prefix = "[✓] " if task.completed else ""
-        summary = f"{summary_prefix}{task.title}"
+def delete_user_account(user, password, confirmation):
+    """Elimina la cuenta y todos los datos del usuario tras confirmar identidad."""
+    if not user or not user.is_authenticated:
+        raise ValueError("Se requiere un usuario autenticado.")
+    if not user.check_password(password or ""):
+        raise ValueError("La contraseña actual no es correcta.")
+    if (confirmation or "").strip() != user.username:
+        raise ValueError("Escribe tu nombre de usuario exactamente para confirmar.")
 
-        status = "COMPLETED" if task.completed else "CONFIRMED"
-        priority_val = priority_map.get(task.priority, 5)
+    user_id = user.pk
+    username = user.username
+    images = [
+        (task.image.storage, task.image.name)
+        for task in _user_todos(user).only("image")
+        if task.image and task.image.name
+    ]
 
-        description_parts = []
-        if task.description:
-            description_parts.append(task.description)
-        description_parts.append(f"Prioridad: {task.get_priority_display() or task.priority}")
-        description_parts.append(f"Categoría: {task.category or 'General'}")
-        description_parts.append(f"Estado: {'Completada' if task.completed else 'Pendiente'}")
-        description_text = " | ".join(description_parts)
+    with transaction.atomic(durable=True):
+        User.objects.filter(pk=user_id).delete()
+        transaction.on_commit(lambda: _delete_user_sessions(user_id))
+        for storage, name in images:
+            transaction.on_commit(
+                lambda storage=storage, name=name: _delete_image_if_unused(storage, name)
+            )
 
-        lines.extend([
-            "BEGIN:VEVENT",
-            f"UID:taskpilot-{task.id}-{task.user_id}@taskpilot",
-            f"DTSTAMP:{now_utc}",
-            f"DTSTART;VALUE=DATE:{dtstart}",
-            f"DTEND;VALUE=DATE:{dtend}",
-            f"SUMMARY:{_escape_ical_text(summary)}",
-            f"DESCRIPTION:{_escape_ical_text(description_text)}",
-            f"CATEGORIES:{_escape_ical_text(task.category or 'General')}",
-            f"STATUS:{status}",
-            f"PRIORITY:{priority_val}",
-            "END:VEVENT",
-        ])
-
-    lines.append("END:VCALENDAR")
-    return "\r\n".join(lines) + "\r\n"
+    logger.info("Cuenta eliminada: %s", username)
+    return True

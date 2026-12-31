@@ -9,17 +9,18 @@ from functools import wraps
 from urllib.parse import urlencode
 
 from django.contrib import messages
-from django.contrib.auth import login, logout
+from django.contrib.auth import login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
+from django.contrib.auth.forms import AuthenticationForm, PasswordChangeForm
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
-from . import selectors, services
-from .forms import TaskForm
+from . import ratelimit, selectors, services
+from .forms import EmailUpdateForm, TaskForm
 from .models import TodoTask, clean_category_name
 from .validators import validate_api_payload, validate_task_image
 
@@ -82,19 +83,12 @@ def index_view(request):
     todos = [t.to_dict() for t in page_obj]
     stats = selectors.get_stats(user=request.user)
     categories = selectors.get_categories(user=request.user)
-    calendar_token = selectors.get_calendar_token(user=request.user)
-    calendar_feed_path = reverse("calendar_feed", kwargs={"feed_token": calendar_token})
-    calendar_feed_url = request.build_absolute_uri(calendar_feed_path)
-    calendar_webcal_url = calendar_feed_url.replace("https://", "webcal://").replace("http://", "webcal://")
 
     context = {
         "todos": todos,
         "page_obj": page_obj,
         "stats": stats,
         "categories": categories,
-        "calendar_token": calendar_token,
-        "calendar_feed_url": calendar_feed_url,
-        "calendar_webcal_url": calendar_webcal_url,
         "current_status": status,
         "current_priority": priority,
         "current_category": category,
@@ -253,46 +247,43 @@ def todo_image(request, todo_id):
 # ==========================================
 
 def login_view(request):
-    """Inicio de sesión de usuarios."""
+    """Inicio de sesión de usuarios con límite de intentos fallidos."""
     if request.user.is_authenticated:
         return redirect("index")
 
     if request.method == "POST":
+        username = (request.POST.get("username") or "").strip()
+        wait_seconds = ratelimit.login_throttle_seconds(request, username)
+        if wait_seconds:
+            logger.warning("Inicio de sesión bloqueado temporalmente por demasiados intentos.")
+            messages.error(
+                request,
+                "Demasiados intentos de inicio de sesión. "
+                "Espera unos minutos antes de intentarlo de nuevo.",
+            )
+            response = render(
+                request, "todos/login.html", {"form": AuthenticationForm(request)}
+            )
+            response.status_code = 429
+            response["Retry-After"] = str(wait_seconds)
+            return response
+
         form = AuthenticationForm(request, data=request.POST)
         if form.is_valid():
             user = form.get_user()
             login(request, user)
+            ratelimit.clear_login_failures(request, username)
             logger.info("Inicio de sesión exitoso: %s", user.username)
             messages.success(request, f"¡Bienvenido de nuevo, {user.username}!")
             return redirect("index")
         else:
+            ratelimit.record_login_failure(request, username)
             logger.warning("Fallo en inicio de sesión para formulario enviado.")
             messages.error(request, "Usuario o contraseña incorrectos.")
     else:
         form = AuthenticationForm()
 
     return render(request, "todos/login.html", {"form": form})
-
-
-def register_view(request):
-    """Registro de nuevas cuentas."""
-    if request.user.is_authenticated:
-        return redirect("index")
-
-    if request.method == "POST":
-        form = UserCreationForm(request.POST)
-        if form.is_valid():
-            user = form.save()
-            login(request, user)
-            logger.info("Nueva cuenta registrada: %s", user.username)
-            messages.success(request, f"¡Cuenta creada con éxito! Bienvenido, {user.username}.")
-            return redirect("index")
-        else:
-            messages.error(request, "Por favor corrige los errores del formulario.")
-    else:
-        form = UserCreationForm()
-
-    return render(request, "todos/register.html", {"form": form})
 
 
 @require_POST
@@ -303,6 +294,116 @@ def logout_view(request):
     logger.info("Sesión cerrada para: %s", username)
     messages.info(request, "Has cerrado sesión correctamente.")
     return redirect("login")
+
+
+# ==========================================
+# Cuenta, páginas legales y salud
+# ==========================================
+
+@login_required
+def account_view(request):
+    """Página de gestión de la cuenta del usuario autenticado."""
+    return render(request, "todos/account.html")
+
+
+@login_required
+@require_POST
+def account_password_view(request):
+    """Cambia la contraseña y mantiene activa solo la sesión actual."""
+    form = PasswordChangeForm(request.user, data=request.POST)
+    if form.is_valid():
+        user = form.save()
+        update_session_auth_hash(request, user)
+        logger.info("Contraseña actualizada para el usuario %s", user.username)
+        messages.success(request, "Contraseña actualizada correctamente.")
+    else:
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, error)
+    return redirect("account")
+
+
+@login_required
+@require_POST
+def account_email_view(request):
+    """Actualiza el correo electrónico de contacto del usuario."""
+    form = EmailUpdateForm(request.POST)
+    if form.is_valid():
+        try:
+            services.update_user_email(request.user, form.cleaned_data["email"])
+        except ValueError as exc:
+            messages.error(request, str(exc))
+        else:
+            messages.success(request, "Correo electrónico actualizado.")
+    else:
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, error)
+    return redirect("account")
+
+
+@login_required
+@require_http_methods(["GET"])
+def account_export_view(request):
+    """Descarga en JSON todas las tareas del usuario autenticado."""
+    data = services.export_user_data(request.user)
+    stamp = timezone.localtime().strftime("%Y%m%d")
+    filename = f"taskpilot-{request.user.username}-{stamp}.json"
+    response = HttpResponse(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        content_type="application/json; charset=utf-8",
+    )
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@login_required
+@require_POST
+def account_delete_view(request):
+    """Elimina la cuenta y todos los datos tras confirmar contraseña y usuario."""
+    try:
+        services.delete_user_account(
+            request.user,
+            request.POST.get("password", ""),
+            request.POST.get("confirm_username", ""),
+        )
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect("account")
+
+    logout(request)
+    messages.info(
+        request,
+        "Tu cuenta y todos tus datos se han eliminado. Gracias por usar TaskPilot.",
+    )
+    return redirect("login")
+
+
+def privacy_view(request):
+    """Política de privacidad."""
+    return render(request, "legal/privacy.html")
+
+
+def terms_view(request):
+    """Términos y condiciones de uso."""
+    return render(request, "legal/terms.html")
+
+
+@require_http_methods(["GET", "HEAD"])
+def healthz_view(request):
+    """Comprobación de salud para monitores externos, sin datos sensibles."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception:
+        logger.exception("Health check falló al consultar la base de datos")
+        response = JsonResponse({"status": "error"}, status=503)
+    else:
+        response = JsonResponse({"status": "ok"})
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 # ==========================================
@@ -449,56 +550,3 @@ def api_stats(request):
     """API con estadísticas generales."""
     stats = selectors.get_stats(user=request.user)
     return JsonResponse(stats)
-
-
-@require_http_methods(["GET", "HEAD"])
-def calendar_feed_view(request, feed_token):
-    """
-    Entrega el feed de suscripción iCalendar (RFC 5545) para las tareas del usuario.
-
-    Accesible de forma pasiva por clientes de calendario (Google Calendar, Apple Calendar, Outlook)
-    a través del token criptográfico único del usuario. Si el token no existe o el usuario está inactivo,
-    devuelve 404 estricto para proteger la privacidad.
-    """
-    user = selectors.get_user_by_calendar_token(feed_token)
-    if not user:
-        logger.warning(
-            "Intento de acceso a feed de calendario con token inexistente o usuario inactivo"
-        )
-        raise Http404("Calendario no encontrado")
-
-    tasks = selectors.list_calendar_tasks_queryset(user)
-    ical_content = services.generate_ical_feed(user, tasks)
-
-    response = HttpResponse(ical_content, content_type="text/calendar; charset=utf-8")
-    response["Content-Disposition"] = 'inline; filename="taskpilot.ics"'
-    response["Cache-Control"] = "private, max-age=900"
-    return response
-
-
-@login_required
-@require_POST
-def regenerate_calendar_feed_view(request):
-    """
-    Regenera el token privado de suscripción a calendario del usuario autenticado.
-
-    Invalida de inmediato cualquier URL de feed previamente compartida o configurada.
-    """
-    new_token = services.regenerate_calendar_token(request.user)
-    feed_path = reverse("calendar_feed", kwargs={"feed_token": new_token})
-    feed_url = request.build_absolute_uri(feed_path)
-    webcal_url = feed_url.replace("https://", "webcal://").replace("http://", "webcal://")
-
-    if (
-        request.headers.get("x-requested-with") == "XMLHttpRequest"
-        or request.headers.get("accept") == "application/json"
-    ):
-        return JsonResponse({
-            "success": True,
-            "token": new_token,
-            "feed_url": feed_url,
-            "webcal_url": webcal_url,
-        })
-
-    messages.success(request, "Enlace de suscripción a calendario regenerado exitosamente.")
-    return redirect("index")

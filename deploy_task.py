@@ -28,6 +28,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -64,15 +65,19 @@ def build_logger(log_path: Path | None) -> logging.Logger:
     return logger
 
 
-def load_paths() -> tuple[Path, Path]:
-    """Devuelve (directorio de estado, ruta de la BD) según la config de Django."""
+def load_paths() -> tuple[Path, Path, Path]:
+    """Devuelve (directorio de estado, ruta de la BD, directorio de imágenes)."""
     sys.path.insert(0, str(APP_DIR))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
     import django
     from django.conf import settings
 
     django.setup()
-    return Path(settings.DATA_DIR), Path(settings.DATABASES["default"]["NAME"])
+    return (
+        Path(settings.DATA_DIR),
+        Path(settings.DATABASES["default"]["NAME"]),
+        Path(settings.MEDIA_ROOT),
+    )
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -183,6 +188,49 @@ def rotate_backups(backup_dir: Path, keep: int, logger: logging.Logger) -> None:
         logger.info("Respaldo antiguo eliminado: %s", stale)
 
 
+def backup_media(media_root: Path, backup_dir: Path, logger: logging.Logger) -> Path | None:
+    """Empaqueta las imágenes subidas en un tar.gz verificado; None si no hay nada."""
+    if not media_root.is_dir():
+        logger.info("Sin directorio de imágenes en %s; no se crea respaldo de media.", media_root)
+        return None
+    files = [path for path in media_root.rglob("*") if path.is_file()]
+    if not files:
+        logger.info("Directorio de imágenes vacío en %s; no se crea respaldo de media.", media_root)
+        return None
+
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    destination = backup_dir / f"media_{stamp}.tar.gz"
+    try:
+        with tarfile.open(destination, "w:gz") as archive:
+            archive.add(media_root, arcname="media")
+        with tarfile.open(destination, "r:gz") as archive:
+            archived = [member for member in archive.getmembers() if member.isfile()]
+        if len(archived) != len(files):
+            raise DeployError(
+                f"El respaldo {destination} contiene {len(archived)} archivos "
+                f"y se esperaban {len(files)}."
+            )
+    except DeployError:
+        destination.unlink(missing_ok=True)
+        logger.warning("Respaldo de media parcial o inválido eliminado: %s", destination)
+        raise
+    except Exception as exc:  # noqa: BLE001 - limpia el archivo parcial ante cualquier fallo
+        destination.unlink(missing_ok=True)
+        logger.warning("Respaldo de media parcial o inválido eliminado: %s", destination)
+        raise DeployError(f"El respaldo de media falló: {exc}") from exc
+
+    logger.info("Respaldo de media verificado: %s (%s archivos)", destination, len(archived))
+    return destination
+
+
+def rotate_media_backups(backup_dir: Path, keep: int, logger: logging.Logger) -> None:
+    backups = sorted(backup_dir.glob("media_*.tar.gz"), key=lambda path: path.name)
+    for stale in backups[:-keep] if len(backups) > keep else []:
+        stale.unlink(missing_ok=True)
+        logger.info("Respaldo de media antiguo eliminado: %s", stale)
+
+
 def install_requirements(logger: logging.Logger) -> None:
     logger.info("requirements.txt cambió: instalando dependencias.")
     result = subprocess.run(
@@ -235,7 +283,7 @@ def reload_webapp(logger: logging.Logger) -> None:
 
 
 def deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
-    state_dir, db_path = load_paths()
+    state_dir, db_path, media_root = load_paths()
     backup_dir = Path(os.getenv("TASKPILOT_BACKUP_DIR") or (Path.home() / "backups"))
     marker = state_dir / MARKER_NAME
     deployed = state_dir / DEPLOYED_NAME
@@ -278,6 +326,7 @@ def deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
         mode = "check" if args.check else "dry-run"
         logger.info("[%s] merge --ff-only %s", mode, target)
         logger.info("[%s] respaldo en %s", mode, backup_dir / "db_<UTC>.sqlite3")
+        logger.info("[%s] respaldo de imágenes en %s", mode, backup_dir / "media_<UTC>.tar.gz")
         logger.info("[%s] pip si cambió requirements.txt, migrate, collectstatic, clearsessions, reload", mode)
         return 0
 
@@ -290,7 +339,9 @@ def deploy(args: argparse.Namespace, logger: logging.Logger) -> int:
         install_requirements(logger)
 
     backup = backup_database(db_path, backup_dir, logger)
-    rotate_backups(backup.parent, BACKUPS_TO_KEEP, logger)
+    rotate_backups(backup_dir, BACKUPS_TO_KEEP, logger)
+    if backup_media(media_root, backup_dir, logger):
+        rotate_media_backups(backup_dir, BACKUPS_TO_KEEP, logger)
 
     run_manage("migrate", logger, "--noinput")
     run_manage("collectstatic", logger, "--noinput")
@@ -314,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        state_dir, _ = load_paths()
+        state_dir, _, _ = load_paths()
     except Exception as exc:  # noqa: BLE001 - se reporta como fallo del despliegue
         print(f"ERROR: no se pudo cargar la configuración de Django: {exc}", file=sys.stderr)
         return 1

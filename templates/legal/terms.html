@@ -1,0 +1,81 @@
+{% extends "legal/base.html" %}
+
+{% block title %}Términos y Condiciones{% endblock %}
+
+{% block content %}
+  <p class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Legal</p>
+  <h1 class="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">Términos y Condiciones</h1>
+  <p class="text-xs text-slate-500 dark:text-slate-400 mt-2">Última actualización: 30 de diciembre de 2026</p>
+
+  <div class="mt-8 space-y-7 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">1. Objeto</h2>
+      <p>
+        TaskPilot es una aplicación para crear, organizar y dar seguimiento a tareas personales:
+        prioridades, categorías, fechas límite, imágenes adjuntas y estadísticas básicas. Al
+        utilizar el servicio aceptas estos términos.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">2. Cuenta y acceso</h2>
+      <p>
+        El acceso es por invitación: las cuentas las crea el administrador del servicio. Eres
+        responsable de custodiar tu contraseña y de la actividad realizada con tu cuenta. Si
+        detectas un acceso no autorizado, cambia la contraseña desde tu página de cuenta y avisa
+        al administrador.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">3. Uso aceptable</h2>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li>No usar el servicio para contenidos ilícitos ni para vulnerar derechos de terceros.</li>
+        <li>No intentar acceder a cuentas, tareas o imágenes ajenas, ni interferir en el funcionamiento del servicio.</li>
+        <li>No automatizar la creación masiva de contenido ni sobrecargar la infraestructura.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">4. Tu contenido</h2>
+      <p>
+        Las tareas, textos e imágenes que subes son tuyos. Nos limitamos a almacenarlos para
+        prestarte el servicio. Puedes descargar una copia en JSON y eliminar tu cuenta y todo tu
+        contenido en cualquier momento desde la página de cuenta.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">5. Disponibilidad y cambios</h2>
+      <p>
+        El servicio se ofrece “tal cual”, sin garantía de disponibilidad ininterrumpida. Puede
+        sufrir mantenimientos, cambios de funciones o interrupciones por causas técnicas o de
+        fuerza mayor. Se recomienda exportar tus datos con regularidad. Podemos actualizar estos
+        términos; la fecha de la última revisión aparece al principio de esta página.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">6. Baja</h2>
+      <p>
+        Puedes eliminar tu cuenta en cualquier momento desde <strong class="font-semibold text-slate-800 dark:text-slate-200">Cuenta → Eliminar cuenta</strong>.
+        La eliminación borra tus tareas, imágenes y datos personales asociados y no puede deshacerse.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">7. Legislación aplicable y contacto</h2>
+      <p>
+        Estos términos se rigen por la legislación aplicable en el lugar de residencia del
+        responsable del servicio, sin perjuicio de los derechos que te correspondan como usuario.
+        Para cualquier duda puedes escribir a
+        {% if CONTACT_EMAIL %}<a href="mailto:{{ CONTACT_EMAIL }}" class="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline">{{ CONTACT_EMAIL }}</a>{% else %}el correo de contacto publicado por el administrador del servicio{% endif %}.
+      </p>
+    </section>
+  </div>
+
+  <p class="mt-8 text-xs text-slate-500 dark:text-slate-400">
+    Este documento es una base informativa adaptada a una aplicación pequeña; revísalo con un
+    profesional si amplías el servicio a un uso comercial.
+  </p>
+{% endblock %}

@@ -1,13 +1,16 @@
 import json
 import os
 import shutil
+import tarfile
 import tempfile
 from datetime import timedelta
 from io import BytesIO
+from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.sessions.models import Session
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
@@ -637,13 +640,13 @@ class F4QualityTests(TestCase):
         self.assertEqual(res_del_ajax.status_code, 200)
         self.assertFalse(TodoTask.objects.filter(id=created.id).exists())
 
-    def test_auth_views_login_register(self):
+    def test_auth_views_login(self):
         # Cliente sin autenticar
         anon_client = Client()
 
-        # GET login y register
+        # GET login; el registro público quedó retirado (solo invitaciones desde el admin)
         self.assertEqual(anon_client.get(reverse("login")).status_code, 200)
-        self.assertEqual(anon_client.get(reverse("register")).status_code, 200)
+        self.assertEqual(anon_client.get("/register/").status_code, 404)
 
         # Login inválido
         res_fail = anon_client.post(
@@ -688,9 +691,9 @@ class F4QualityTests(TestCase):
         self.assertEqual(preview_none, "-")
 
     def test_views_edge_cases_and_auth_redirects(self):
-        # 1. Redirección de usuario ya autenticado en login y register
+        # 1. Redirección de usuario ya autenticado en login; /register/ ya no existe
         self.assertEqual(self.client.get(reverse("login")).status_code, 302)
-        self.assertEqual(self.client.get(reverse("register")).status_code, 302)
+        self.assertEqual(self.client.get("/register/").status_code, 404)
 
         # 2. Update con título vacío
         res_empty = self.client.post(
@@ -719,18 +722,18 @@ class F4QualityTests(TestCase):
         )
         self.assertEqual(res_del_404.status_code, 404)
 
-        # 5. Registro exitoso de nuevo usuario
+        # 5. El registro público por POST tampoco existe
         anon = Client()
         res_reg = anon.post(
-            reverse("register"),
+            "/register/",
             {
                 "username": "nuevo_usuario",
                 "password1": "Secr3tP@ssw0rd!99",
                 "password2": "Secr3tP@ssw0rd!99",
             },
         )
-        self.assertEqual(res_reg.status_code, 302)
-        self.assertTrue(User.objects.filter(username="nuevo_usuario").exists())
+        self.assertEqual(res_reg.status_code, 404)
+        self.assertFalse(User.objects.filter(username="nuevo_usuario").exists())
 
 
 @override_settings(
@@ -1125,7 +1128,7 @@ class NavigationAndFilterSafetyTests(TestCase):
 
         anonymous = Client()
         self.assertEqual(anonymous.get(reverse("login")).status_code, 200)
-        self.assertEqual(anonymous.get(reverse("register")).status_code, 200)
+        self.assertEqual(anonymous.get("/register/").status_code, 404)
 
 
 class CategoryMigrationTests(TransactionTestCase):
@@ -1244,183 +1247,32 @@ class SessionExpiryTests(TestCase):
         self.assertFalse(cookie["expires"])
 
 
-@override_settings(
-    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]
-)
-class CalendarIntegrationTests(TestCase):
-    """Pruebas de la integración con calendarios (iCalendar RFC 5545, aislamiento y rotación)."""
-
-    def setUp(self):
-        self.user_a = User.objects.create_user("alice_cal", password="Passw0rd!123")
-        self.user_b = User.objects.create_user("bob_cal", password="Passw0rd!123")
-
-        self.task_a1 = TodoTask.objects.create(
-            user=self.user_a,
-            title="Tarea con fecha de Alice",
-            description="Revisar despliegue; urgente, con detalles\ny saltos de línea",
-            priority="alta",
-            category="Trabajo",
-            due_date=timezone.now().date(),
-        )
-        self.task_a2 = TodoTask.objects.create(
-            user=self.user_a,
-            title="Tarea sin fecha de Alice",
-            priority="baja",
-            due_date=None,
-        )
-        self.task_b = TodoTask.objects.create(
-            user=self.user_b,
-            title="Tarea secreta de Bob",
-            priority="media",
-            due_date=timezone.now().date(),
-        )
-
-    def test_calendar_feed_token_lifecycle(self):
-        token1 = selectors.get_calendar_token(self.user_a)
-        self.assertTrue(token1)
-        self.assertEqual(len(token1), 43)  # secrets.token_urlsafe(32) genera 43 caracteres base64
-
-        # Reutiliza el token existente en lecturas subsecuentes
-        token2 = selectors.get_calendar_token(self.user_a)
-        self.assertEqual(token1, token2)
-
-        # Regeneración emite uno nuevo e invalida el anterior
-        new_token = services.regenerate_calendar_token(self.user_a)
-        self.assertNotEqual(token1, new_token)
-        self.assertEqual(selectors.get_calendar_token(self.user_a), new_token)
-
-    def test_calendar_feed_returns_rfc5545_vcalendar(self):
-        token = selectors.get_calendar_token(self.user_a)
-        url = reverse("calendar_feed", kwargs={"feed_token": token})
-
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response["Content-Type"], "text/calendar; charset=utf-8")
-        self.assertIn('inline; filename="taskpilot.ics"', response["Content-Disposition"])
-        self.assertIn("max-age=900", response["Cache-Control"])
-
-        content = response.content.decode("utf-8")
-        self.assertTrue(content.startswith("BEGIN:VCALENDAR\r\n"))
-        self.assertTrue(content.endswith("END:VCALENDAR\r\n"))
-        self.assertIn("VERSION:2.0\r\n", content)
-        self.assertIn(f"X-WR-CALNAME:TaskPilot - {self.user_a.username}\r\n", content)
-
-        # Contiene la tarea con fecha límite de Alice
-        self.assertIn("BEGIN:VEVENT\r\n", content)
-        self.assertIn("SUMMARY:Tarea con fecha de Alice\r\n", content)
-        self.assertIn(f"UID:taskpilot-{self.task_a1.id}-{self.task_a1.user_id}@taskpilot\r\n", content)
-        self.assertIn(f"DTSTART;VALUE=DATE:{self.task_a1.due_date.strftime('%Y%m%d')}\r\n", content)
-        self.assertIn("PRIORITY:1\r\n", content)
-        self.assertIn("STATUS:CONFIRMED\r\n", content)
-        self.assertIn("CATEGORIES:Trabajo\r\n", content)
-
-        # Escapado correcto de caracteres RFC 5545
-        self.assertIn(r"Revisar despliegue\; urgente\, con detalles\ny saltos de línea", content)
-
-        # No contiene tareas sin fecha límite
-        self.assertNotIn("Tarea sin fecha de Alice", content)
-
-        # Aislamiento: jamás contiene tareas de Bob
-        self.assertNotIn("Tarea secreta de Bob", content)
-
-    def test_calendar_feed_strict_404_for_invalid_or_alien_token(self):
-        # Token aleatorio/inexistente responde 404
-        url_fake = reverse("calendar_feed", kwargs={"feed_token": "token-totalmente-falso"})
-        response = self.client.get(url_fake)
-        self.assertEqual(response.status_code, 404)
-
-        # Token anterior tras regeneración debe responder 404
-        token_old = selectors.get_calendar_token(self.user_a)
-        services.regenerate_calendar_token(self.user_a)
-
-        url_old = reverse("calendar_feed", kwargs={"feed_token": token_old})
-        response = self.client.get(url_old)
-        self.assertEqual(response.status_code, 404)
-
-    def test_calendar_feed_user_inactive_responds_404(self):
-        token = selectors.get_calendar_token(self.user_a)
-        self.user_a.is_active = False
-        self.user_a.save(update_fields=["is_active"])
-
-        url = reverse("calendar_feed", kwargs={"feed_token": token})
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 404)
-
-    def test_calendar_feed_disallows_post(self):
-        token = selectors.get_calendar_token(self.user_a)
-        url = reverse("calendar_feed", kwargs={"feed_token": token})
-        response = self.client.post(url)
-        self.assertEqual(response.status_code, 405)
-
-    def test_regenerate_token_view_requires_auth_and_post(self):
-        url = reverse("regenerate_calendar_token")
-
-        # Anónimo es redirigido a login
-        response = self.client.post(url)
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(reverse("login"), response.url)
-
-        # Autenticado con GET devuelve 405
-        self.client.force_login(self.user_a)
-        response_get = self.client.get(url)
-        self.assertEqual(response_get.status_code, 405)
-
-        # Autenticado con POST exitoso regenera y redirige
-        old_token = selectors.get_calendar_token(self.user_a)
-        response_post = self.client.post(url)
-        self.assertEqual(response_post.status_code, 302)
-        self.assertEqual(response_post.url, reverse("index"))
-
-        new_token = selectors.get_calendar_token(self.user_a)
-        self.assertNotEqual(old_token, new_token)
-
-    def test_regenerate_token_view_ajax_returns_json(self):
-        self.client.force_login(self.user_a)
-        url = reverse("regenerate_calendar_token")
-
-        response = self.client.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertTrue(data.get("success"))
-        self.assertTrue(data.get("token"))
-        self.assertTrue(data.get("feed_url").endswith(".ics"))
-        self.assertTrue(data.get("webcal_url").startswith("webcal://"))
-
-    def test_index_view_context_includes_calendar_urls(self):
-        self.client.force_login(self.user_a)
-        response = self.client.get(reverse("index"))
-        self.assertEqual(response.status_code, 200)
-
-        token = selectors.get_calendar_token(self.user_a)
-        self.assertEqual(response.context["calendar_token"], token)
-        self.assertIn(token, response.context["calendar_feed_url"])
-        self.assertIn("calendar-modal", response.content.decode("utf-8"))
-
-
 class UIThemeAndMessagesTests(TestCase):
     """Pruebas de la capa de UI: versión, tema oscuro y notificaciones."""
 
     def setUp(self):
+        cache.clear()
         self.user = User.objects.create_user("ui_user", password="Passw0rd!123")
 
     def test_app_version_is_exposed_to_templates(self):
-        self.assertEqual(settings.APP_VERSION, "1.2.0")
+        self.assertEqual(settings.APP_VERSION, "1.3.0")
         self.client.force_login(self.user)
 
         response = self.client.get(reverse("index"))
 
-        self.assertContains(response, "v1.2.0")
+        self.assertContains(response, f"v{settings.APP_VERSION}")
         self.assertNotContains(response, "Django 5 • PythonAnywhere Ready")
         self.assertEqual(response.context["APP_VERSION"], settings.APP_VERSION)
 
     def test_auth_pages_include_theme_toggle_and_version(self):
         login_response = self.client.get(reverse("login"))
         self.assertContains(login_response, "data-theme-toggle")
-        self.assertContains(login_response, "v1.2.0")
+        self.assertContains(login_response, f"v{settings.APP_VERSION}")
 
-        register_response = self.client.get(reverse("register"))
-        self.assertContains(register_response, "data-theme-toggle")
-        self.assertContains(register_response, "v1.2.0")
+        self.client.force_login(self.user)
+        account_response = self.client.get(reverse("account"))
+        self.assertContains(account_response, "data-theme-toggle")
+        self.assertContains(account_response, f"v{settings.APP_VERSION}")
 
     def test_success_message_autohides_after_five_seconds(self):
         self.client.force_login(self.user)
@@ -1445,3 +1297,440 @@ class UIThemeAndMessagesTests(TestCase):
         self.assertContains(response, "Usuario o contraseña incorrectos.")
         self.assertContains(response, 'data-autohide="10000"')
         self.assertContains(response, 'role="alert"')
+
+
+class LoginRateLimitTests(TestCase):
+    """Límite de intentos fallidos de inicio de sesión (usuario e IP)."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user("rate_user", password="Passw0rd!123")
+
+    def tearDown(self):
+        cache.clear()
+
+    def test_user_is_blocked_after_five_failures(self):
+        for _ in range(5):
+            response = self.client.post(
+                reverse("login"),
+                {"username": "rate_user", "password": "incorrecta"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        blocked = self.client.post(
+            reverse("login"),
+            {"username": "rate_user", "password": "Passw0rd!123"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertGreater(int(blocked["Retry-After"]), 0)
+        self.assertContains(
+            blocked, "Demasiados intentos de inicio de sesión", status_code=429
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_ip_is_blocked_after_ten_failures_across_usernames(self):
+        for index in range(10):
+            response = self.client.post(
+                reverse("login"),
+                {"username": f"fantasma_{index}", "password": "incorrecta"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        blocked = self.client.post(
+            reverse("login"),
+            {"username": "rate_user", "password": "Passw0rd!123"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+    def test_successful_login_clears_failure_counters(self):
+        for _ in range(4):
+            self.client.post(
+                reverse("login"),
+                {"username": "rate_user", "password": "incorrecta"},
+            )
+        success = self.client.post(
+            reverse("login"),
+            {"username": "rate_user", "password": "Passw0rd!123"},
+        )
+        self.assertEqual(success.status_code, 302)
+
+        fresh = Client()
+        for _ in range(4):
+            response = fresh.post(
+                reverse("login"),
+                {"username": "rate_user", "password": "incorrecta"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+
+class Product130Tests(TestCase):
+    """Cuenta, páginas legales, salud, metadatos y retirada de calendario/registro."""
+
+    def setUp(self):
+        self.media_dir = tempfile.mkdtemp(prefix="taskpilot_test_")
+        self.settings_override = override_settings(
+            MEDIA_ROOT=self.media_dir,
+            PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+        )
+        self.settings_override.enable()
+        self.addCleanup(self.settings_override.disable)
+        self.addCleanup(shutil.rmtree, self.media_dir, ignore_errors=True)
+        cache.clear()
+        self.user = User.objects.create_user(
+            "cuenta_user", password="Passw0rd!123", email="viejo@example.com"
+        )
+        self.other = User.objects.create_user("otro_user", password="Passw0rd!123")
+
+    def tearDown(self):
+        cache.clear()
+
+    def _upload_image(self, name="foto.png"):
+        buffer = BytesIO()
+        Image.new("RGB", (16, 16), color="red").save(buffer, format="PNG")
+        return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/png")
+
+    def test_removed_calendar_and_register_routes_return_404(self):
+        self.client.force_login(self.user)
+        for url in (
+            "/register/",
+            "/calendar/token/regenerate/",
+            "/calendar/cualquier-token.ics",
+        ):
+            self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post("/calendar/token/regenerate/").status_code, 404)
+        self.assertEqual(self.client.post("/register/").status_code, 404)
+
+    def test_healthz_ok_and_no_store(self):
+        response = self.client.get(reverse("healthz"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(self.client.head(reverse("healthz")).status_code, 200)
+        self.assertEqual(self.client.post(reverse("healthz")).status_code, 405)
+
+    def test_legal_pages_render_with_optional_contact_email(self):
+        for name, title in (
+            ("privacy", "Política de Privacidad"),
+            ("terms", "Términos y Condiciones"),
+        ):
+            response = self.client.get(reverse(name))
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, title)
+            self.assertContains(response, reverse("privacy"))
+            self.assertContains(response, reverse("terms"))
+            self.assertContains(response, f"v{settings.APP_VERSION}")
+
+        with override_settings(CONTACT_EMAIL="soporte@example.com"):
+            response = self.client.get(reverse("privacy"))
+            self.assertContains(response, "mailto:soporte@example.com")
+
+    def test_favicon_and_metadata_present(self):
+        favicon = self.client.get("/favicon.ico")
+        self.assertIn(favicon.status_code, (301, 302))
+        self.assertTrue(favicon["Location"].endswith("/static/todos/favicon.ico"))
+
+        login_page = self.client.get(reverse("login"))
+        self.assertContains(login_page, 'rel="icon"')
+        self.assertContains(login_page, 'name="theme-color"')
+
+    def test_account_requires_authentication(self):
+        for name in ("account", "account_export"):
+            response = self.client.get(reverse(name))
+            self.assertEqual(response.status_code, 302)
+            self.assertTrue(response.url.startswith(reverse("login")))
+        for name in (
+            "account_password",
+            "account_email",
+            "account_delete",
+        ):
+            response = self.client.post(reverse(name))
+            self.assertEqual(response.status_code, 302)
+            self.assertTrue(response.url.startswith(reverse("login")))
+
+    def test_password_change_keeps_current_session_and_closes_others(self):
+        other_client = Client()
+        other_client.force_login(self.user)
+        self.assertEqual(other_client.get(reverse("index")).status_code, 200)
+
+        self.client.force_login(self.user)
+        wrong = self.client.post(
+            reverse("account_password"),
+            {
+                "old_password": "incorrecta",
+                "new_password1": "NuevaClave!456",
+                "new_password2": "NuevaClave!456",
+            },
+            follow=True,
+        )
+        self.assertContains(wrong, "contraseña actual")
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("Passw0rd!123"))
+
+        changed = self.client.post(
+            reverse("account_password"),
+            {
+                "old_password": "Passw0rd!123",
+                "new_password1": "NuevaClave!456",
+                "new_password2": "NuevaClave!456",
+            },
+            follow=True,
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.assertContains(changed, "Contraseña actualizada correctamente.")
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("NuevaClave!456"))
+        self.assertEqual(self.client.get(reverse("account")).status_code, 200)
+
+        other_after = other_client.get(reverse("index"))
+        self.assertEqual(other_after.status_code, 302)
+        self.assertTrue(other_after.url.startswith(reverse("login")))
+
+    def test_email_update_validates_format_and_uniqueness(self):
+        self.client.force_login(self.user)
+
+        invalid = self.client.post(
+            reverse("account_email"), {"email": "no-es-correo"}, follow=True
+        )
+        self.assertContains(invalid, "Introduce un correo electrónico válido.")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "viejo@example.com")
+
+        self.other.email = "ocupado@example.com"
+        self.other.save(update_fields=["email"])
+        duplicate = self.client.post(
+            reverse("account_email"), {"email": "OCUPADO@example.com"}, follow=True
+        )
+        self.assertContains(duplicate, "Ese correo electrónico ya está en uso.")
+
+        valid = self.client.post(
+            reverse("account_email"), {"email": " Nuevo@Example.com "}, follow=True
+        )
+        self.assertContains(valid, "Correo electrónico actualizado.")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "nuevo@example.com")
+
+        cleared = self.client.post(
+            reverse("account_email"), {"email": ""}, follow=True
+        )
+        self.assertContains(cleared, "Correo electrónico actualizado.")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "")
+
+    def test_export_includes_only_own_tasks_as_json_attachment(self):
+        todo = TodoTask.objects.create(
+            user=self.user,
+            title="Tarea propia",
+            description="Detalle",
+            priority="alta",
+            category="Trabajo",
+        )
+        TodoTask.objects.create(user=self.other, title="Tarea ajena")
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("account_export"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response["Content-Type"], "application/json; charset=utf-8"
+        )
+        self.assertIn("attachment;", response["Content-Disposition"])
+        self.assertEqual(response["Cache-Control"], "no-store")
+        payload = json.loads(response.content.decode("utf-8"))
+        self.assertEqual(payload["username"], "cuenta_user")
+        self.assertEqual([task["id"] for task in payload["tasks"]], [todo.id])
+        self.assertEqual(payload["tasks"][0]["title"], "Tarea propia")
+
+    def test_delete_account_requires_password_and_username(self):
+        self.client.force_login(self.user)
+
+        wrong_password = self.client.post(
+            reverse("account_delete"),
+            {"password": "incorrecta", "confirm_username": "cuenta_user"},
+            follow=True,
+        )
+        self.assertContains(wrong_password, "La contraseña actual no es correcta.")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+        wrong_name = self.client.post(
+            reverse("account_delete"),
+            {"password": "Passw0rd!123", "confirm_username": "otro"},
+            follow=True,
+        )
+        self.assertContains(wrong_name, "Escribe tu nombre de usuario exactamente")
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+
+    def test_delete_account_removes_tasks_images_and_sessions(self):
+        task = TodoTask.objects.create(
+            user=self.user,
+            title="Con imagen",
+            priority="media",
+            category="General",
+            image=self._upload_image(),
+        )
+        image_path = task.image.path
+        self.assertTrue(os.path.exists(image_path))
+        other_task = TodoTask.objects.create(user=self.other, title="No tocar")
+
+        session_client = Client()
+        session_client.force_login(self.user)
+        other_session_key = session_client.session.session_key
+        self.client.force_login(self.user)
+        current_session_key = self.client.session.session_key
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                reverse("account_delete"),
+                {"password": "Passw0rd!123", "confirm_username": "cuenta_user"},
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, reverse("login"))
+        self.assertFalse(User.objects.filter(pk=self.user.pk).exists())
+        self.assertFalse(TodoTask.objects.filter(pk=task.pk).exists())
+        self.assertFalse(os.path.exists(image_path))
+        self.assertTrue(TodoTask.objects.filter(pk=other_task.pk).exists())
+        self.assertFalse(
+            Session.objects.filter(session_key=other_session_key).exists()
+        )
+        self.assertFalse(
+            Session.objects.filter(session_key=current_session_key).exists()
+        )
+        expired = session_client.get(reverse("index"))
+        self.assertEqual(expired.status_code, 302)
+        self.assertTrue(expired.url.startswith(reverse("login")))
+        self.assertEqual(
+            self.client.get(reverse("account")).status_code, 302
+        )
+
+
+class MediaBackupTests(TestCase):
+    """El respaldo de imágenes del despliegue empaqueta, verifica y rota."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="taskpilot_backup_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.media = os.path.join(self.tmp, "media")
+        self.backups = os.path.join(self.tmp, "backups")
+        os.makedirs(os.path.join(self.media, "task_images"))
+        with open(os.path.join(self.media, "task_images", "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("hola")
+        os.makedirs(self.backups)
+
+    def test_backup_media_creates_verified_archive_and_rotates(self):
+        import logging
+        from pathlib import Path
+
+        import deploy_task
+
+        logger = logging.getLogger("test.deploy")
+        logger.addHandler(logging.NullHandler())
+
+        archive = deploy_task.backup_media(
+            Path(self.media), Path(self.backups), logger
+        )
+        self.assertIsNotNone(archive)
+        self.assertTrue(archive.exists())
+        self.assertTrue(archive.name.startswith("media_"))
+        self.assertTrue(archive.name.endswith(".tar.gz"))
+        with tarfile.open(archive, "r:gz") as bundle:
+            names = bundle.getnames()
+        self.assertIn("media/task_images/a.txt", names)
+
+        for index in range(5):
+            dummy = Path(self.backups) / f"media_2026010{index}T000000Z.tar.gz"
+            dummy.write_bytes(b"x")
+        deploy_task.rotate_media_backups(
+            Path(self.backups), deploy_task.BACKUPS_TO_KEEP, logger
+        )
+        remaining = sorted(p.name for p in Path(self.backups).glob("media_*.tar.gz"))
+        self.assertEqual(len(remaining), deploy_task.BACKUPS_TO_KEEP)
+        self.assertIn(archive.name, remaining)
+
+    def test_backup_media_skips_empty_or_missing_directory(self):
+        import logging
+        from pathlib import Path
+
+        import deploy_task
+
+        logger = logging.getLogger("test.deploy.empty")
+        logger.addHandler(logging.NullHandler())
+        empty_media = Path(self.tmp) / "empty"
+        empty_media.mkdir()
+        self.assertIsNone(
+            deploy_task.backup_media(empty_media, Path(self.backups), logger)
+        )
+        self.assertIsNone(
+            deploy_task.backup_media(
+                Path(self.tmp) / "missing", Path(self.backups), logger
+            )
+        )
+
+
+class ExternalBackupHelpersTests(TestCase):
+    """Utilidades del script local de respaldo externo."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="taskpilot_external_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.dir = Path(self.tmp)
+
+    def test_parse_names_and_select_latest(self):
+        from scripts.download_backup import parse_backup_names, select_latest
+
+        names = parse_backup_names(
+            [
+                {"name": "db_20260101T000000Z.sqlite3", "type": "file"},
+                {"name": "db_20261230T090000Z.sqlite3", "type": "file"},
+                {"name": "media_20261230T090000Z.tar.gz", "type": "file"},
+                {"name": "last_ci_ok_sha", "type": "file"},
+            ]
+        )
+        self.assertEqual(
+            select_latest(names),
+            ("db_20261230T090000Z.sqlite3", "media_20261230T090000Z.tar.gz"),
+        )
+        self.assertEqual(select_latest(["last_ci_ok_sha"]), (None, None))
+
+    def test_validators_accept_valid_files_and_reject_corrupt_ones(self):
+        import sqlite3
+
+        from scripts.download_backup import (
+            BackupError,
+            validate_media_backup,
+            validate_sqlite_backup,
+        )
+
+        db_path = self.dir / "db_ok.sqlite3"
+        connection = sqlite3.connect(db_path)
+        connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        connection.commit()
+        connection.close()
+        validate_sqlite_backup(db_path)
+
+        corrupt_db = self.dir / "db_bad.sqlite3"
+        corrupt_db.write_bytes(b"esto no es sqlite")
+        with self.assertRaises(BackupError):
+            validate_sqlite_backup(corrupt_db)
+
+        good_tar = self.dir / "media_ok.tar.gz"
+        with tarfile.open(good_tar, "w:gz") as archive:
+            source = self.dir / "foto.txt"
+            source.write_text("hola", encoding="utf-8")
+            archive.add(source, arcname="media/foto.txt")
+        validate_media_backup(good_tar)
+
+        bad_tar = self.dir / "media_bad.tar.gz"
+        bad_tar.write_bytes(b"no es un tar")
+        with self.assertRaises(BackupError):
+            validate_media_backup(bad_tar)
+
+    def test_rotate_local_keeps_newest_per_type(self):
+        from scripts.download_backup import rotate_local
+
+        for index in range(5):
+            (self.dir / f"db_2026010{index}T000000Z.sqlite3").write_bytes(b"x")
+            (self.dir / f"media_2026010{index}T000000Z.tar.gz").write_bytes(b"x")
+        removed = rotate_local(self.dir, keep=3)
+        self.assertEqual(len(removed), 4)
+        self.assertEqual(len(list(self.dir.glob("db_*.sqlite3"))), 3)
+        self.assertEqual(len(list(self.dir.glob("media_*.tar.gz"))), 3)
+        self.assertTrue((self.dir / "db_20260104T000000Z.sqlite3").exists())

@@ -1,0 +1,87 @@
+{% extends "legal/base.html" %}
+
+{% block title %}Política de Privacidad{% endblock %}
+
+{% block content %}
+  <p class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Legal</p>
+  <h1 class="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white mt-1">Política de Privacidad</h1>
+  <p class="text-xs text-slate-500 dark:text-slate-400 mt-2">Última actualización: 30 de diciembre de 2026</p>
+
+  <div class="mt-8 space-y-7 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">1. Responsable del servicio</h2>
+      <p>
+        TaskPilot es una aplicación personal de gestión de tareas operada por el responsable del
+        servicio. Para cualquier consulta relacionada con esta política puedes escribir a
+        {% if CONTACT_EMAIL %}<a href="mailto:{{ CONTACT_EMAIL }}" class="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline">{{ CONTACT_EMAIL }}</a>{% else %}el correo de contacto publicado por el administrador del servicio{% endif %}.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">2. Datos que tratamos</h2>
+      <ul class="list-disc pl-5 space-y-1.5">
+        <li>Nombre de usuario y contraseña (almacenada siempre cifrada mediante hash).</li>
+        <li>Correo electrónico, si decides añadirlo en tu cuenta.</li>
+        <li>Las tareas que creas: título, descripción, prioridad, categoría, fecha límite, estado, imagen adjunta y marcas de tiempo.</li>
+        <li>Datos técnicos básicos de sesión (cookie de sesión e identificador de seguridad CSRF).</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">3. Finalidad y base jurídica</h2>
+      <p>
+        Los datos se usan exclusivamente para prestar el servicio: autenticarte, mostrar y
+        organizar tus tareas, entregar tus imágenes de forma privada y permitirte exportar o
+        eliminar tu cuenta. La base es la ejecución del servicio solicitado y tu consentimiento
+        al crear la cuenta. No se venden ni se ceden datos a terceros con fines comerciales.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">4. Cookies</h2>
+      <p>
+        Solo utilizamos cookies técnicas imprescindibles para mantener la sesión iniciada y
+        proteger los formularios frente a falsificaciones. No hay cookies de analítica,
+        publicidad ni seguimiento de terceros, por lo que no se muestra un banner de cookies.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">5. Conservación y alojamiento</h2>
+      <p>
+        Tus datos se conservan mientras tu cuenta esté activa. Al eliminarla desde la página de
+        cuenta se borran de forma inmediata las tareas, las imágenes asociadas y el resto de tu
+        información. El servicio se aloja en PythonAnywhere, que actúa como proveedor de
+        infraestructura; las copias de seguridad se limitan a lo necesario para recuperar el
+        servicio ante un fallo.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">6. Tus derechos</h2>
+      <p>
+        Puedes acceder a tus datos y obtener una copia en formato JSON desde
+        <strong class="font-semibold text-slate-800 dark:text-slate-200">Cuenta → Exportar datos</strong>,
+        corregir tu correo electrónico, y suprimir tu cuenta y tus tareas desde la propia
+        página de cuenta. Para cualquier otra solicitud puedes escribir al contacto indicado
+        arriba. También tienes derecho a reclamar ante la autoridad de protección de datos que
+        corresponda.
+      </p>
+    </section>
+
+    <section>
+      <h2 class="text-base font-bold text-slate-900 dark:text-white mb-2">7. Seguridad</h2>
+      <p>
+        Aplicamos medidas técnicas razonables: contraseñas con hash, sesiones con caducidad por
+        inactividad, cookies seguras en producción, protección CSRF en los formularios, acceso
+        privado a las imágenes y límites de intentos de inicio de sesión. Ningún sistema es
+        infalible, pero trabajamos para minimizar los riesgos.
+      </p>
+    </section>
+  </div>
+
+  <p class="mt-8 text-xs text-slate-500 dark:text-slate-400">
+    Este documento es una base informativa adaptada a una aplicación pequeña; revísalo con un
+    profesional si amplías el servicio a un uso comercial.
+  </p>
+{% endblock %}

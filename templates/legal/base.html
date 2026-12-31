@@ -1,0 +1,56 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}Información legal{% endblock %} | TaskPilot</title>
+  <meta name="robots" content="noindex">
+  {% include "partials/site_meta.html" %}
+  <script src="https://cdn.tailwindcss.com"></script>
+  {% include "partials/theme_init.html" %}
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{% static 'todos/app.css' %}?v={{ APP_VERSION }}">
+  <script src="{% static 'todos/app.js' %}" defer></script>
+</head>
+<body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 min-h-screen flex flex-col antialiased">
+
+  <header class="border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md">
+    <div class="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <a href="{% if request.user.is_authenticated %}{% url 'index' %}{% else %}{% url 'login' %}{% endif %}" class="flex items-center gap-3">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center text-white shadow-md shadow-emerald-500/20">
+          <i data-lucide="check-square" class="w-4 h-4"></i>
+        </span>
+        <span class="text-left">
+          <span class="block text-base font-bold text-slate-900 dark:text-white leading-tight">TaskPilot</span>
+          <span class="block text-[11px] text-slate-500 dark:text-slate-400">v{{ APP_VERSION }}</span>
+        </span>
+      </a>
+      <div class="flex items-center gap-2">
+        <a href="{% if request.user.is_authenticated %}{% url 'index' %}{% else %}{% url 'login' %}{% endif %}" class="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition">
+          {% if request.user.is_authenticated %}Mis tareas{% else %}Iniciar sesión{% endif %}
+        </a>
+        {% include "partials/theme_toggle.html" %}
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 w-full max-w-3xl mx-auto px-4 sm:px-6 py-8">
+    <article class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm p-6 sm:p-8">
+      {% block content %}{% endblock %}
+    </article>
+  </main>
+
+  <footer class="py-6 text-center text-xs text-slate-400 dark:text-slate-500">
+    <p>
+      <a href="{% url 'privacy' %}" class="hover:text-slate-600 dark:hover:text-slate-300 transition">Privacidad</a>
+      <span aria-hidden="true" class="mx-1">·</span>
+      <a href="{% url 'terms' %}" class="hover:text-slate-600 dark:hover:text-slate-300 transition">Términos</a>
+    </p>
+    <p class="mt-2">TaskPilot v{{ APP_VERSION }}</p>
+  </footer>
+
+  <script>if (window.lucide) lucide.createIcons();</script>
+</body>
+</html>

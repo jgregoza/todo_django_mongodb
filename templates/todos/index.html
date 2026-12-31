@@ -5,6 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TaskPilot | Gestión de tareas</title>
+  <meta name="description" content="TaskPilot: organiza tus tareas, prioridades, categorías y fechas límite en un solo lugar.">
+  <meta property="og:title" content="TaskPilot | Gestión de tareas">
+  <meta property="og:description" content="Organiza tus tareas, prioridades y fechas límite en un solo lugar.">
+  <meta property="og:type" content="website">
+  {% include "partials/site_meta.html" %}
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   {% include "partials/theme_init.html" %}
@@ -36,10 +41,10 @@
       <div class="flex items-center gap-2 sm:gap-3">
         {% include "partials/theme_toggle.html" %}
         {% if request.user.is_authenticated %}
-        <button onclick="openModal('calendar-modal')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition" title="Sincronizar Calendario">
-          <i data-lucide="calendar" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
-          <span class="hidden sm:inline">Calendario</span>
-        </button>
+        <a href="{% url 'account' %}" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition" title="Mi cuenta">
+          <i data-lucide="user" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
+          <span class="hidden sm:inline">Cuenta</span>
+        </a>
         <div class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200">
           <div class="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center text-[10px]">
             {{ request.user.username|first|upper }}
@@ -56,9 +61,6 @@
         <div class="flex items-center gap-1.5">
           <a href="{% url 'login' %}" class="px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition">
             Entrar
-          </a>
-          <a href="{% url 'register' %}" class="px-3 py-1.5 text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/30 rounded-xl transition">
-            Registrarse
           </a>
         </div>
         {% endif %}
@@ -339,61 +341,13 @@
     </div>
   </div>
 
-  <!-- Modal: Sincronizar Calendario -->
-  <div id="calendar-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-900/40 dark:bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 dark:shadow-slate-950/60">
-      <div class="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 mb-5">
-        <h2 class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <i data-lucide="calendar" class="w-5 h-5 text-emerald-600"></i>
-          Sincronizar Calendario (iCal)
-        </h2>
-        <button onclick="closeModal('calendar-modal')" class="text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg">
-          <i data-lucide="x" class="w-5 h-5"></i>
-        </button>
-      </div>
-
-      <div class="space-y-4">
-        <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-          Sincroniza tus tareas pendientes con fecha límite en <strong>Google Calendar, Apple Calendar, Outlook</strong> o cualquier cliente compatible con feeds iCalendar (RFC 5545).
-        </p>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Enlace Privado de Suscripción</label>
-          <div class="flex gap-2">
-            <input id="calendar-feed-input" type="text" readonly value="{{ calendar_feed_url }}" class="w-full text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-600 dark:text-slate-300 select-all font-mono">
-            <button type="button" onclick="copyCalendarUrl()" id="copy-calendar-btn" class="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition shrink-0">
-              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
-              <span>Copiar</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="p-3 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/60 dark:border-amber-500/25 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-          <i data-lucide="shield-alert" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"></i>
-          <span>Este enlace contiene tu token privado y no debe compartirse. Si consideras que se ha filtrado, regenéralo inmediatamente.</span>
-        </div>
-
-        <div class="flex flex-col sm:flex-row gap-2 pt-2">
-          {% if calendar_webcal_url %}
-          <a href="{{ calendar_webcal_url }}" class="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-md shadow-emerald-600/20 transition text-center">
-            <i data-lucide="external-link" class="w-4 h-4"></i>
-            Suscribir en mi app
-          </a>
-          {% endif %}
-          <form method="POST" action="{% url 'regenerate_calendar_token' %}" onsubmit="return confirm('¿Regenerar token? Las suscripciones activas dejarán de actualizarse hasta configurar el nuevo enlace.');" class="sm:shrink-0">
-            {% csrf_token %}
-            <button type="submit" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-slate-700 dark:text-slate-200 hover:text-rose-700 dark:hover:text-rose-300 border border-slate-200 dark:border-slate-700 hover:border-rose-200 dark:hover:border-rose-500/30 text-xs font-semibold rounded-xl transition">
-              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-              Regenerar Token
-            </button>
-          </form>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <footer class="mt-auto py-6 border-t border-slate-200/80 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50 text-center text-xs text-slate-400 dark:text-slate-500">
-    TaskPilot v{{ APP_VERSION }} · Organiza tus tareas, simplifica tu día.
+    <p>TaskPilot v{{ APP_VERSION }} · Organiza tus tareas, simplifica tu día.</p>
+    <p class="mt-2">
+      <a href="{% url 'privacy' %}" class="hover:text-slate-600 dark:hover:text-slate-300 transition">Privacidad</a>
+      <span aria-hidden="true" class="mx-1">·</span>
+      <a href="{% url 'terms' %}" class="hover:text-slate-600 dark:hover:text-slate-300 transition">Términos</a>
+    </p>
   </footer>
 
   <script>
@@ -652,40 +606,11 @@
       loadTasks({ pushState: false, page });
     });
 
-    function copyCalendarUrl() {
-      const input = document.getElementById('calendar-feed-input');
-      const btn = document.getElementById('copy-calendar-btn');
-      if (!input) return;
-
-      const finishCopy = () => {
-        const originalHtml = btn.innerHTML;
-        btn.innerHTML = '<i data-lucide="check" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i> <span class="text-emerald-700 dark:text-emerald-300">¡Copiado!</span>';
-        if (window.lucide) lucide.createIcons();
-        setTimeout(() => {
-          btn.innerHTML = originalHtml;
-          if (window.lucide) lucide.createIcons();
-        }, 2000);
-      };
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(input.value).then(finishCopy).catch(() => {
-          input.select();
-          document.execCommand('copy');
-          finishCopy();
-        });
-      } else {
-        input.select();
-        document.execCommand('copy');
-        finishCopy();
-      }
-    }
-
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeModal('new-task-modal');
         closeModal('edit-task-modal');
         closeModal('image-lightbox-modal');
-        closeModal('calendar-modal');
       }
     });
   </script>

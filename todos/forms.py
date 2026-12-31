@@ -45,3 +45,16 @@ class TaskForm(forms.ModelForm):
         if image:
             validate_task_image(image)
         return image
+
+
+class EmailUpdateForm(forms.Form):
+    """Correo electrónico de contacto del usuario."""
+
+    email = forms.EmailField(
+        required=False,
+        label="Correo electrónico",
+        error_messages={"invalid": "Introduce un correo electrónico válido."},
+    )
+
+    def clean_email(self):
+        return (self.cleaned_data.get("email") or "").strip().lower()

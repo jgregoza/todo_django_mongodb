@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Versión de la aplicación: fuente única para la interfaz.
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 # Cargar variables de entorno desde .env
 load_dotenv(BASE_DIR / ".env")
@@ -42,6 +42,9 @@ if DEBUG and not ALLOWED_HOSTS:
 
 # Directorio de datos mutable (base de datos, multimedia y, opcionalmente, backups).
 DATA_DIR = Path(os.getenv("DATA_DIR") or str(BASE_DIR)).resolve()
+
+# Correo de contacto mostrado en las páginas legales (opcional; se configura en .env).
+CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()
 
 # Application definition
 INSTALLED_APPS = [
